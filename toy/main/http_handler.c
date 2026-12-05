@@ -161,6 +161,28 @@ static esp_err_t post_api_upload(httpd_req_t* req) {
     return send_ok(req);
 }
 
+static esp_err_t post_api_update(httpd_req_t* req) {
+    ESP_LOGI(TAG, "update");
+
+    cJSON* json = recv_json(req);
+    if (!json)
+        return send_bad_request(req);
+
+    const cJSON* url = cJSON_GetObjectItemCaseSensitive(json, "url");
+
+    if (!cJSON_IsString(url)) {
+        cJSON_Delete(json);
+        return send_bad_request(req);
+    }
+
+    ESP_LOGI(TAG, "url: %s", url->valuestring);
+
+    app_send_update(url->valuestring);
+
+    cJSON_Delete(json);
+    return send_ok(req);
+}
+
 static esp_err_t get_api_time(httpd_req_t* req) {
     int64_t tsf = esp_wifi_get_tsf_time(WIFI_IF_STA);
 
@@ -200,6 +222,7 @@ esp_err_t http_register_api() {
     http_server_register_post("/api/test", post_api_test, NULL);
     http_server_register_post("/api/reset", post_api_reset, NULL);
     http_server_register_post("/api/upload", post_api_upload, NULL);
+    http_server_register_post("/api/update", post_api_update, NULL);
 
     http_server_register_get("/api/time", get_api_time, NULL);
     http_server_register_get("/api/status", get_api_status, NULL);

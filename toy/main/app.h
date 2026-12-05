@@ -16,6 +16,8 @@ esp_err_t app_send_test_solid(uint8_t r, uint8_t g, uint8_t b);
 esp_err_t app_send_test_rainbow();
 esp_err_t app_send_stop();
 
+esp_err_t app_send_update(char* url);
+
 esp_err_t app_get_status(app_status_t* status);
 
 #ifdef __cplusplus

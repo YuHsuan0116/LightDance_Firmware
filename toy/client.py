@@ -119,3 +119,10 @@ class LightDanceClient:
             {"mode": "rainbow"},
             ips,
         )
+
+    def update(self, url, ips: str | list[str] | None = None):
+        return self._broadcast(
+            "update",
+            {"url": url},
+            ips,
+        )

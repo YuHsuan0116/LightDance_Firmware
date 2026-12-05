@@ -50,6 +50,11 @@ def main():
                     else:
                         result = client.get_time()
 
+                case "update":
+                    result = client.update(
+                        url="https://ota.yuhsuan.dev/toy.bin", ips=targets
+                    )
+
                 case "exit" | "quit":
                     break
 
