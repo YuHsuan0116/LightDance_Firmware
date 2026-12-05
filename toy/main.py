@@ -1,7 +1,7 @@
 from client import LightDanceClient
 
 ips = [
-    "192.168.50.212",
+    "192.168.1.187",
 ]
 
 client = LightDanceClient(ips)
@@ -43,6 +43,12 @@ def main():
                         result = {ip: client.get_status(ip) for ip in targets}
                     else:
                         result = client.get_status()
+
+                case "time":
+                    if targets:
+                        result = {ip: client.get_time(ip) for ip in targets}
+                    else:
+                        result = client.get_time()
 
                 case "exit" | "quit":
                     break

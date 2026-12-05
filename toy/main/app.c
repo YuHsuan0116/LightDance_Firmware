@@ -1,6 +1,11 @@
 #include "app.h"
 
+#include "driver/gpio.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_err.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -34,6 +39,15 @@ static const gpio_num_t strip_gpio[8] = {
     GPIO_NUM_19, GPIO_NUM_18, GPIO_NUM_5,  GPIO_NUM_17,
 };
 static grb8_t data[100];
+
+static adc_oneshot_unit_handle_t s_adc_handle = NULL;
+static adc_cali_handle_t s_cali_handle = NULL;
+static adc_unit_t ADC_UNIT = ADC_UNIT_1;
+static adc_channel_t ADC_CHANNEL = ADC_CHANNEL_5;
+static adc_atten_t ADC_ATTENUATION = ADC_ATTEN_DB_6;
+static uint32_t ADC_DEFAULT_VREF_MV = 1100U;
+static uint32_t DIVIDER_TOP_OHMS = 910000U;
+static uint32_t DIVIDER_BOTTOM_OHMS = 100000U;
 
 static const char* TAG = "app";
 
@@ -92,6 +106,27 @@ esp_err_t app_init() {
         ws2812b_init(&strip[i], strip_gpio[i]);
     }
 
+    adc_oneshot_unit_init_cfg_t unitConfig = {
+        .unit_id = ADC_UNIT,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+
+    adc_oneshot_chan_cfg_t channelConfig = {
+        .atten = ADC_ATTENUATION,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+
+    adc_cali_line_fitting_config_t calibrationConfig = {
+        .unit_id = ADC_UNIT,
+        .atten = ADC_ATTENUATION,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+        .default_vref = ADC_DEFAULT_VREF_MV,
+    };
+
+    adc_oneshot_new_unit(&unitConfig, &s_adc_handle);
+    adc_oneshot_config_channel(s_adc_handle, ADC_CHANNEL, &channelConfig);
+    adc_cali_create_scheme_line_fitting(&calibrationConfig, &s_cali_handle);
+
     return ESP_OK;
 }
 
@@ -123,5 +158,34 @@ esp_err_t app_send_stop() {
     app_cmd_t _cmd;
     _cmd.type = APP_CMD_STOP;
     xQueueSend(s_queue, &_cmd, 0);
+    return ESP_OK;
+}
+
+static esp_err_t read_battery_mV(uint32_t* battery_mV) {
+
+    const size_t sample_count = 8;
+    uint32_t adc_mV_sum = 0;
+
+    for (size_t i = 0; i < sample_count; i++) {
+        int adc_mV = 0;
+
+        adc_oneshot_get_calibrated_result(s_adc_handle, s_cali_handle, ADC_CHANNEL, &adc_mV);
+
+        adc_mV_sum += (uint32_t)adc_mV;
+    }
+
+    uint32_t adc_mV_avg = adc_mV_sum / sample_count;
+
+    *battery_mV = ((uint64_t)adc_mV_avg * (DIVIDER_TOP_OHMS + DIVIDER_BOTTOM_OHMS) +
+                   DIVIDER_BOTTOM_OHMS / 2U) /
+                  DIVIDER_BOTTOM_OHMS;
+
+    return ESP_OK;
+}
+
+esp_err_t app_get_status(app_status_t* status) {
+
+    read_battery_mV(&status->battery_mV);
+
     return ESP_OK;
 }

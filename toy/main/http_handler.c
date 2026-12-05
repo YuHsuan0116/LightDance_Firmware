@@ -161,11 +161,33 @@ static esp_err_t post_api_upload(httpd_req_t* req) {
     return send_ok(req);
 }
 
-static esp_err_t get_api_status(httpd_req_t* req) {
+static esp_err_t get_api_time(httpd_req_t* req) {
     int64_t tsf = esp_wifi_get_tsf_time(WIFI_IF_STA);
 
-    char response[64];
+    if (tsf == 0) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "TSF unavailable");
+    }
+
+    char response[32];
     snprintf(response, sizeof(response), "{\"tsf_us\":%" PRId64 "}", tsf);
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, response);
+}
+
+static esp_err_t get_api_status(httpd_req_t* req) {
+    app_status_t status = {0};
+
+    esp_err_t err = app_get_status(&status);
+
+    if (err != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to get status");
+    }
+
+    char response[64];
+
+    snprintf(response, sizeof(response), "{\"battery_mV\":%" PRIu32 "}", status.battery_mV);
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, response);
@@ -179,6 +201,7 @@ esp_err_t http_register_api() {
     http_server_register_post("/api/reset", post_api_reset, NULL);
     http_server_register_post("/api/upload", post_api_upload, NULL);
 
+    http_server_register_get("/api/time", get_api_time, NULL);
     http_server_register_get("/api/status", get_api_status, NULL);
 
     return ESP_OK;

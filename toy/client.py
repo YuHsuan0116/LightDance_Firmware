@@ -61,8 +61,15 @@ class LightDanceClient:
         response.raise_for_status()
         return response.json()
 
-    def get_tsf(self, ip: str | None = None):
-        return self.get_status(ip)["tsf_us"]
+    def get_time(self, ip: str | None = None) -> int:
+        ip = ip or self.ips[0]
+
+        response = requests.get(
+            f"http://{ip}/api/time",
+            timeout=2,
+        )
+        response.raise_for_status()
+        return response.json()["tsf_us"]
 
     def play(
         self,
@@ -71,7 +78,7 @@ class LightDanceClient:
     ):
         targets = self._resolve_ips(ips)
 
-        current_tsf = self.get_tsf(targets[0])
+        current_tsf = self.get_time(targets[0])
         if current_tsf <= 0:
             raise RuntimeError("Invalid TSF")
 
