@@ -1,3 +1,4 @@
+void func(void);
 #pragma once
 
 #include "esp_err.h"
