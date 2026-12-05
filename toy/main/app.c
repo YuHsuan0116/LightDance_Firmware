@@ -3,7 +3,9 @@
 #include "driver/gpio.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_crt_bundle.h"
 #include "esp_err.h"
+#include "esp_https_ota.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 
@@ -16,6 +18,7 @@ typedef enum {
     APP_CMD_PLAY,
     APP_CMD_TEST,
     APP_CMD_STOP,
+    APP_CMD_UPDATE,
 } app_cmd_type_t;
 
 typedef struct {
@@ -27,6 +30,9 @@ typedef struct {
             uint8_t g;
             uint8_t b;
         } test;
+        struct {
+            char* url;
+        } update;
     } data;
 } app_cmd_t;
 
@@ -92,20 +98,36 @@ static void app_task(void*) {
                     ws2812b_wait_done(&strip[i]);
                 }
                 break;
+            case APP_CMD_UPDATE:
+                esp_http_client_config_t http_config = {
+                    .url = cmd.data.update.url,
+                    .timeout_ms = 10000,
+                    .crt_bundle_attach = esp_crt_bundle_attach,
+                };
+
+                esp_https_ota_config_t ota_config = {
+                    .http_config = &http_config,
+                };
+
+                ESP_LOGI(TAG, "Starting OTA: %s", cmd.data.update.url);
+
+                esp_err_t ret = esp_https_ota(&ota_config);
+
+                ESP_LOGI(TAG, "OTA returned: %s", esp_err_to_name(ret));
+
+                if (ret == ESP_OK) {
+                    ESP_LOGI(TAG, "Update OK");
+                    esp_restart();
+                }
+
+                break;
             default:
                 break;
         }
     }
 }
 
-esp_err_t app_init() {
-    s_queue = xQueueCreate(50, sizeof(app_cmd_t));
-    xTaskCreatePinnedToCore(app_task, "app_task", 8192, NULL, 5, &s_task_handle, 1);
-
-    for (int i = 0; i < 8; i++) {
-        ws2812b_init(&strip[i], strip_gpio[i]);
-    }
-
+static esp_err_t voltage_sensor_init() {
     adc_oneshot_unit_init_cfg_t unitConfig = {
         .unit_id = ADC_UNIT,
         .ulp_mode = ADC_ULP_MODE_DISABLE,
@@ -126,6 +148,18 @@ esp_err_t app_init() {
     adc_oneshot_new_unit(&unitConfig, &s_adc_handle);
     adc_oneshot_config_channel(s_adc_handle, ADC_CHANNEL, &channelConfig);
     adc_cali_create_scheme_line_fitting(&calibrationConfig, &s_cali_handle);
+
+    return ESP_OK;
+}
+
+esp_err_t app_init() {
+    s_queue = xQueueCreate(50, sizeof(app_cmd_t));
+    xTaskCreatePinnedToCore(app_task, "app_task", 8192, NULL, 5, &s_task_handle, 1);
+
+    for (int i = 0; i < 8; i++) {
+        ws2812b_init(&strip[i], strip_gpio[i]);
+    }
+    voltage_sensor_init();
 
     return ESP_OK;
 }
@@ -161,6 +195,14 @@ esp_err_t app_send_stop() {
     return ESP_OK;
 }
 
+esp_err_t app_send_update(char* url) {
+    app_cmd_t _cmd;
+    _cmd.type = APP_CMD_UPDATE;
+    _cmd.data.update.url = strdup(url);
+    xQueueSend(s_queue, &_cmd, 0);
+    return ESP_OK;
+}
+
 static esp_err_t read_battery_mV(uint32_t* battery_mV) {
 
     const size_t sample_count = 8;
@@ -184,7 +226,6 @@ static esp_err_t read_battery_mV(uint32_t* battery_mV) {
 }
 
 esp_err_t app_get_status(app_status_t* status) {
-
     read_battery_mV(&status->battery_mV);
 
     return ESP_OK;
