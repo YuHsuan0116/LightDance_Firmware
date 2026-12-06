@@ -1,14 +1,47 @@
+import ipaddress
+import socket
 from concurrent.futures import ThreadPoolExecutor
 
+import psutil
 import requests
 
 
 class LightDanceClient:
-    def __init__(self, ips: list[str]):
-        if not ips:
-            raise ValueError("ips cannot be empty")
+    SUBNETS = (
+        "192.168.1.0/24",
+        "192.168.50.0/24",
+    )
 
-        self.ips = ips
+    def __init__(
+        self,
+        ips: list[str] | None = None,
+        timeout: float = 2.0,
+        max_workers: int = 64,
+    ):
+        self.ips = ips or []
+        self.timeout = timeout
+        self.max_workers = max_workers
+
+    @classmethod
+    def get_subnets(cls) -> list[str]:
+        subnets = set()
+        interfaces = psutil.net_if_stats()
+
+        for name, addresses in psutil.net_if_addrs().items():
+            if name in interfaces and not interfaces[name].isup:
+                continue
+
+            for addr in addresses:
+                if addr.family != socket.AF_INET:
+                    continue
+
+                ip = ipaddress.IPv4Address(addr.address)
+
+                for subnet in cls.SUBNETS:
+                    if ip in ipaddress.IPv4Network(subnet):
+                        subnets.add(subnet)
+
+        return sorted(subnets)
 
     def _resolve_ips(
         self,
@@ -20,132 +53,202 @@ class LightDanceClient:
         if isinstance(ips, str):
             return [ips]
 
-        if not ips:
-            raise ValueError("ips cannot be empty")
+        return list(dict.fromkeys(ips))
 
-        return ips
-
-    def _get(
+    def _request(
         self,
         ip: str,
         endpoint: str,
-    ) -> dict | None:
+        method: str = "GET",
+        payload: dict | None = None,
+        timeout: float | None = None,
+    ):
         try:
-            response = requests.get(
-                f"http://{ip}/api/{endpoint}",
-                timeout=2,
-            )
-            response.raise_for_status()
+            with requests.Session() as session:
+                session.trust_env = False
 
-            data = response.json()
+                response = session.request(
+                    method=method,
+                    url=f"http://{ip}/api/{endpoint}",
+                    json=payload,
+                    timeout=(self.timeout if timeout is None else timeout),
+                    allow_redirects=False,
+                )
 
-            if not isinstance(data, dict):
-                raise TypeError("Invalid response format")
+                response.raise_for_status()
 
-            return data
+                if response.status_code != 200:
+                    return None
+
+                return response.json()
 
         except (requests.RequestException, ValueError) as e:
             print(f"[{ip}] {e}")
             return None
-
-    def _post(
-        self,
-        ip: str,
-        endpoint: str,
-        payload: dict | None = None,
-    ) -> bool:
-        try:
-            response = requests.post(
-                f"http://{ip}/api/{endpoint}",
-                json=payload,
-                timeout=2,
-            )
-            response.raise_for_status()
-
-            data = response.json()
-
-            if not isinstance(data, dict):
-                raise TypeError("Invalid response format")
-
-            return data.get("ok") is True
-
-        except (requests.RequestException, ValueError) as e:
-            print(f"[{ip}] {e}")
-            return False
 
     def _broadcast(
         self,
         endpoint: str,
+        method: str = "POST",
         payload: dict | None = None,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
+    ) -> dict:
         targets = self._resolve_ips(ips)
 
-        with ThreadPoolExecutor(max_workers=len(targets)) as executor:
-            results = list(
-                executor.map(
-                    lambda ip: self._post(ip, endpoint, payload),
-                    targets,
-                )
+        if not targets:
+            return {}
+
+        def request(ip):
+            return self._request(
+                ip,
+                endpoint,
+                method,
+                payload,
             )
+
+        with ThreadPoolExecutor(
+            max_workers=min(self.max_workers, len(targets))
+        ) as pool:
+            results = list(pool.map(request, targets))
 
         return dict(zip(targets, results))
 
-    def get_status(
+    def scan(
         self,
-        ip: str | None = None,
-    ) -> dict | None:
-        ip = ip or self.ips[0]
+        subnet: str | list[str] | None = None,
+        timeout: float = 0.8,
+        max_workers: int | None = None,
+    ) -> list[str]:
+        if subnet is None:
+            subnet = self.get_subnets()
 
-        return self._get(ip, "status")
+        if isinstance(subnet, str):
+            subnet = [subnet]
+
+        if not subnet:
+            print("No matching subnet found.")
+            return self.ips
+
+        networks = [ipaddress.IPv4Network(net, strict=False) for net in subnet]
+
+        ips = sorted(
+            {str(ip) for network in networks for ip in network.hosts()},
+            key=ipaddress.IPv4Address,
+        )
+
+        def probe(ip: str) -> str | None:
+            try:
+                with requests.Session() as session:
+                    session.trust_env = False
+
+                    response = session.get(
+                        f"http://{ip}/api/status",
+                        timeout=timeout,
+                        allow_redirects=False,
+                    )
+
+                    if response.status_code == 200:
+                        return ip
+
+            except requests.RequestException:
+                pass
+
+            return None
+
+        workers = self.max_workers if max_workers is None else max_workers
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            self.ips = [ip for ip in pool.map(probe, ips) if ip is not None]
+
+        return self.ips
+
+    def status(
+        self,
+        ips: str | list[str] | None = None,
+    ) -> dict:
+        return self._broadcast(
+            "status",
+            method="GET",
+            ips=ips,
+        )
 
     def get_time(
         self,
-        ip: str | None = None,
-    ) -> int | None:
-        ip = ip or self.ips[0]
+        ips: str | list[str] | None = None,
+    ) -> dict:
+        results = self._broadcast(
+            "time",
+            method="GET",
+            ips=ips,
+        )
 
-        result = self._get(ip, "time")
-
-        if result is None:
-            return None
-
-        tsf = result.get("tsf_us")
-
-        if type(tsf) is not int or tsf <= 0:
-            print(f"[{ip}] Invalid TSF")
-            return None
-
-        return tsf
+        return {
+            ip: (data.get("tsf_us") if isinstance(data, dict) else None)
+            for ip, data in results.items()
+        }
 
     def play(
         self,
         delay_ms: int = 2000,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
+    ) -> dict:
+        if delay_ms < 0:
+            raise ValueError("delay_ms must be non-negative")
+
         targets = self._resolve_ips(ips)
 
-        for ip in targets:
-            current_tsf = self.get_time(ip)
+        times = self.get_time(targets)
 
-            if current_tsf is not None:
-                break
-        else:
-            raise RuntimeError("No valid TSF available")
+        valid_times = {
+            ip: tsf for ip, tsf in times.items() if type(tsf) is int and tsf > 0
+        }
 
-        play_at = current_tsf + delay_ms * 1000
+        if not targets:
+            return {}
+
+        if len(valid_times) != len(targets):
+            print("Cannot obtain TSF from all devices.")
+            return {}
+
+        play_at = max(valid_times.values()) + delay_ms * 1000
+
+        print(f"play_at: {play_at}")
 
         return self._broadcast(
             "play",
-            {"play_at": play_at},
-            targets,
+            payload={"play_at": play_at},
+            ips=targets,
+        )
+
+    def pause(
+        self,
+        ips: str | list[str] | None = None,
+    ) -> dict:
+        return self._broadcast(
+            "pause",
+            payload={},
+            ips=ips,
         )
 
     def stop(
         self,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
-        return self._broadcast("stop", ips=ips)
+    ) -> dict:
+        return self._broadcast(
+            "stop",
+            payload={},
+            ips=ips,
+        )
+
+    def reset(
+        self,
+        ips: str | list[str] | None = None,
+    ) -> dict:
+        return self._broadcast(
+            "reset",
+            payload={},
+            ips=ips,
+        )
 
     def test_solid(
         self,
@@ -153,10 +256,13 @@ class LightDanceClient:
         g: int,
         b: int,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
+    ) -> dict:
+        if not all(0 <= x <= 255 for x in (r, g, b)):
+            raise ValueError("RGB values must be between 0 and 255")
+
         return self._broadcast(
             "test",
-            {
+            payload={
                 "mode": "solid",
                 "color": {
                     "r": r,
@@ -164,26 +270,26 @@ class LightDanceClient:
                     "b": b,
                 },
             },
-            ips,
+            ips=ips,
         )
 
     def test_rainbow(
         self,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
+    ) -> dict:
         return self._broadcast(
             "test",
-            {"mode": "rainbow"},
-            ips,
+            payload={"mode": "rainbow"},
+            ips=ips,
         )
 
     def update(
         self,
         url: str,
         ips: str | list[str] | None = None,
-    ) -> dict[str, bool]:
+    ) -> dict:
         return self._broadcast(
             "update",
-            {"url": url},
-            ips,
+            payload={"url": url},
+            ips=ips,
         )
