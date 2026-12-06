@@ -1,7 +1,9 @@
 from client import LightDanceClient
 
 ips = [
-    "192.168.1.187",
+    "192.168.50.14",
+    "192.168.50.217",
+    "192.168.50.71",
 ]
 
 client = LightDanceClient(ips)
@@ -39,20 +41,17 @@ def main():
                     result = client.test_rainbow(ips=targets)
 
                 case "status":
-                    if targets:
-                        result = {ip: client.get_status(ip) for ip in targets}
-                    else:
-                        result = client.get_status()
+                    result = {
+                        ip: client.get_status(ip) for ip in (targets or client.ips)
+                    }
 
                 case "time":
-                    if targets:
-                        result = {ip: client.get_time(ip) for ip in targets}
-                    else:
-                        result = client.get_time()
+                    result = {ip: client.get_time(ip) for ip in (targets or client.ips)}
 
                 case "update":
                     result = client.update(
-                        url="https://ota.yuhsuan.dev/toy.bin", ips=targets
+                        url="https://ota.yuhsuan.dev/dev/toy.bin",
+                        ips=targets,
                     )
 
                 case "exit" | "quit":
@@ -64,11 +63,13 @@ def main():
 
             print(result)
 
-        except (ValueError, requests.RequestException, KeyError, RuntimeError) as e:
+        except (ValueError, RuntimeError) as e:
             print(f"Error: {e}")
+
+        except KeyboardInterrupt, EOFError:
+            print()
+            break
 
 
 if __name__ == "__main__":
-    import requests
-
     main()
